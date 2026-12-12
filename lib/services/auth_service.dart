@@ -137,9 +137,18 @@ class AuthService {
       switch (error.code) {
         case 'user_already_exists':
         case 'email_exists':
-          return 'This email is already registered. Try signing in instead.';
+          return 'This email is already registered. Sign in instead, or use '
+              'Forgot password if you don\'t remember the password.';
         case 'weak_password':
-          return 'Password is too weak. Use at least 8 characters with a mix of characters.';
+          return 'Password is too weak. Use at least 12 characters with a mix of characters.';
+        case 'same_password':
+          return 'Your new password must be different from your current '
+              'password. Choose a password you have not used before.';
+        case 'reauthentication_needed':
+        case 'session_not_found':
+        case 'session_expired':
+          return 'Your recovery session has expired. Tap Start again and '
+              'request a new code.';
         case 'email_not_confirmed':
           return 'Enter the code we emailed you to verify your email.';
         case 'otp_expired':

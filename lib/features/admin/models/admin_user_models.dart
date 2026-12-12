@@ -15,6 +15,9 @@ class AdminUserTableRow {
     this.phone = '',
     this.assignedArea = '',
     this.verificationStatus = 'Not recorded',
+    this.awaitingFirstSignIn = false,
+    this.emailVerified = false,
+    this.lastSignIn = 'Not available',
   });
 
   final String id;
@@ -27,6 +30,15 @@ class AdminUserTableRow {
   final String phone;
   final String assignedArea;
   final String verificationStatus;
+
+  /// Created by the Administrator; the temporary password is not replaced yet.
+  final bool awaitingFirstSignIn;
+
+  /// Email confirmed in Supabase Auth.
+  final bool emailVerified;
+
+  /// Formatted last sign-in time, or "Never signed in" / "Not available".
+  final String lastSignIn;
 
   String get initials => adminUserInitials(name);
 }
@@ -87,7 +99,7 @@ class AdminUserProfileData {
       phone: r.phone.isEmpty ? 'Not provided' : r.phone,
       active: r.active,
       memberSince: r.joined,
-      lastLogin: 'Not available',
+      lastLogin: r.lastSignIn,
       role: r.role,
       organization: r.organization,
       assignedZones: r.assignedArea.isEmpty ? 'Not assigned' : r.assignedArea,
@@ -99,8 +111,9 @@ class AdminUserProfileData {
           r.organization.isEmpty ? 'No organization provided.' : r.organization,
       orgEmail: 'Not provided',
       orgPhone: 'Not provided',
-      emailVerified: false,
-      twoFactorEnabled: false,
+      emailVerified: r.emailVerified,
+      // Supabase accounts need an emailed code on every new device.
+      twoFactorEnabled: true,
       loginAccess: 'Not available',
       loginIp: 'Not available',
     );

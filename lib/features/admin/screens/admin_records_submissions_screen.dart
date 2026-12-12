@@ -254,6 +254,9 @@ class _AdminRecordsSubmissionsScreenState
         adminConfirmed: confirmed,
         adminRejected: !confirmed,
         reviewedBy: reviewedBy,
+        detectionItemIds: [
+          for (final box in row.detectionBoxes) box.detectionItemId ?? '',
+        ],
         cotsDecisions: cotsDecisions,
       );
       try {

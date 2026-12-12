@@ -75,12 +75,16 @@ class NotificationsScreen extends StatefulWidget {
 class _NotificationsScreenState extends State<NotificationsScreen> {
   NotificationCategory _filter = NotificationCategory.all;
 
+  static const _accountNoticeTypes = {'personnel_verified', 'device_trusted'};
+
   Future<void> _openNotification(AppNotification notification) async {
     try {
       if (!notification.isRead) {
         await NotificationRepository.markRead(notification.id);
       }
       if (!mounted) return;
+      // Account notices (verification, new device) have nothing to open.
+      if (_accountNoticeTypes.contains(notification.type)) return;
       if (notification.type == 'follow_up_reassignment') {
         await showReassignmentDetails(context, notification.relatedRecordId);
       } else if (notification.type == AppNotification.interventionAssigned ||
@@ -96,6 +100,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       }
     } catch (error) {
       _showError('Could not open notification: $error');
+    }
+  }
+
+  Future<void> _toggleRead(AppNotification notification) async {
+    try {
+      await NotificationRepository.setRead(notification, !notification.isRead);
+    } catch (error) {
+      _showError('Could not update notification: $error');
     }
   }
 
@@ -187,7 +199,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       id: notification.id,
       title: notification.title,
       description: notification.body,
-      actionLabel: notification.type == 'follow_up_reassignment'
+      actionLabel: _accountNoticeTypes.contains(notification.type)
+          ? 'Account update'
+          : notification.type == 'follow_up_reassignment'
           ? 'Review assignment'
           : notification.type == AppNotification.interventionAssigned
               ? 'View task'
@@ -309,6 +323,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                       model: item,
                                       onTap: () =>
                                           _openNotification(notification),
+                                      onToggleRead: () =>
+                                          _toggleRead(notification),
                                     ),
                                   );
                                 },
@@ -371,10 +387,14 @@ class NotificationCard extends StatelessWidget {
     super.key,
     required this.model,
     required this.onTap,
+    this.onToggleRead,
   });
 
   final NotificationListItem model;
   final VoidCallback onTap;
+
+  /// Marks the notification read or unread without opening it.
+  final VoidCallback? onToggleRead;
 
   @override
   Widget build(BuildContext context) {
@@ -513,6 +533,24 @@ class NotificationCard extends StatelessWidget {
                                     fontWeight: FontWeight.w500,
                                     color: kMutedGray,
                                   ),
+                                ),
+                              ),
+                            if (onToggleRead != null)
+                              IconButton(
+                                tooltip: model.unread
+                                    ? 'Mark as read'
+                                    : 'Mark as unread',
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                    minWidth: 32, minHeight: 32),
+                                onPressed: onToggleRead,
+                                icon: Icon(
+                                  model.unread
+                                      ? Icons.mark_email_read_outlined
+                                      : Icons.mark_email_unread_outlined,
+                                  size: 18,
+                                  color: kMutedGray,
                                 ),
                               ),
                           ],

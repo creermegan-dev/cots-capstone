@@ -3,12 +3,16 @@ import 'dart:math';
 import 'dart:io';
 
 import 'package:cots_monitor/core/device_identity.dart';
+import 'package:cots_monitor/models/account_status.dart';
 import 'package:cots_monitor/models/pending_email_verification.dart';
 import 'package:cots_monitor/models/user_model.dart';
 import 'package:cots_monitor/providers/auth_provider.dart';
 import 'package:cots_monitor/services/supabase_auth_service.dart';
 import 'package:cots_monitor/services/offline_profile_store.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:cots_monitor/features/auth/force_password_change_screen.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -121,6 +125,7 @@ class _FakeAuthService extends SupabaseAuthService {
   @override
   Future<UserModel> loadProfile(User user) async {
     calls.add('loadProfile');
+    if (profileError != null) throw profileError!;
     return UserModel(
       uid: user.id,
       fullName: 'Test Diver',
@@ -133,6 +138,80 @@ class _FakeAuthService extends SupabaseAuthService {
       profileImage: '',
       isActive: true,
     );
+  }
+
+  @override
+  Future<void> logActivity(String activity,
+      {String outcome = 'success'}) async {
+    calls.add('log:$activity');
+  }
+
+  /// Administrator-created account state returned by account_status.
+  AccountStatus status = AccountStatus.none;
+  Object? statusError;
+  Object? profileError;
+  Object? changeError;
+  int completionFailures = 0;
+  bool loseCompletionResponse = false;
+  Completer<void>? completionPause;
+  static const issuance = '00000000-0000-4000-8000-000000000031';
+  AccountStatus pendingStatus([String state = 'replacement_required']) =>
+      AccountStatus(
+          mustChangePassword: true,
+          issuanceId: issuance,
+          completionState: state,
+          temporaryPasswordExpiresAt:
+              DateTime.now().add(const Duration(days: 3)));
+  String temporaryPassword = 'Temp-Pass-42';
+  bool passwordChanged = false;
+
+  @override
+  Future<AccountStatus> accountStatus() async {
+    calls.add('accountStatus');
+    if (statusError != null) throw statusError!;
+    return status;
+  }
+
+  @override
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    calls.add('changePassword');
+    if (currentPassword != temporaryPassword) {
+      throw const AuthException('Invalid login credentials',
+          statusCode: '400', code: 'invalid_credentials');
+    }
+    passwordChanged = true;
+    temporaryPassword = newPassword;
+    status = pendingStatus("ready_to_complete");
+    _events.add(AuthState(AuthChangeEvent.userUpdated, _session));
+    if (changeError != null) throw changeError!;
+  }
+
+  @override
+  Future<void> completePasswordChange() async {
+    calls.add('completePasswordChange');
+    if (!passwordChanged) throw Exception('password_not_changed');
+    status = AccountStatus.none;
+  }
+
+  @override
+  Future<AccountStatus> completeTemporaryPasswordChange(
+      String issuanceId) async {
+    calls.add('completeTemporaryPasswordChange');
+    expect(issuanceId, issuance);
+    if (completionPause != null) await completionPause!.future;
+    if (completionFailures-- > 0) {
+      throw const SocketException('Local network unavailable');
+    }
+    if (!passwordChanged) throw Exception('password_not_changed');
+    status = AccountStatus.none;
+    if (loseCompletionResponse) {
+      loseCompletionResponse = false;
+      throw const SocketException('Response lost after commit');
+    }
+    return status;
   }
 
   @override
@@ -156,7 +235,7 @@ void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   test(
-      'trusted diver reopens offline, but authorization rejection does not use cache',
+      'unavailable authorization on restart fails closed despite a cached profile',
       () async {
     final service = _FakeAuthService().._signedIn();
     final online = _provider(service);
@@ -171,8 +250,9 @@ void main() {
         AuthRetryableFetchException(message: 'Network unavailable');
     final offline = _provider(service);
     await Future<void>.delayed(const Duration(milliseconds: 30));
-    expect(offline.userModel?.fullName, 'Test Diver');
-    expect(offline.usingOfflineProfile, isTrue);
+    expect(offline.userModel, isNull);
+    expect(offline.requiredPasswordChange?.available, isFalse);
+    expect(offline.usingOfflineProfile, isFalse);
     offline.dispose();
 
     service.registerError =
@@ -327,6 +407,88 @@ void main() {
     expect(auth.isAuthenticated, isFalse);
   });
 
+  test('activity log: sign-in and sign-out are recorded', () async {
+    final service = _FakeAuthService()
+      ..trustResults.add(SupabaseAuthService.deviceTrusted);
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await _settle();
+    expect(service.calls, contains('log:login'));
+
+    await auth.signOut();
+    await _settle();
+    expect(service.calls.indexOf('log:logout'),
+        lessThan(service.calls.indexOf('signOut')));
+  });
+
+  test('activity log: no sign-in is recorded before the device is verified',
+      () async {
+    final service = _FakeAuthService()
+      ..trustResults.add(SupabaseAuthService.deviceVerificationRequired);
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await _settle();
+    expect(service.calls, isNot(contains('log:login')));
+  });
+
+  test('admin-created account must replace its temporary password first',
+      () async {
+    final service = _FakeAuthService()
+      ..status = AccountStatus(
+        mustChangePassword: true,
+        issuanceId: _FakeAuthService.issuance,
+        temporaryPasswordExpiresAt: DateTime.now().add(const Duration(days: 3)),
+      );
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'Temp-Pass-42');
+    await _settle();
+
+    expect(auth.requiredPasswordChange?.mustChangePassword, isTrue);
+    expect(auth.userModel, isNull, reason: 'no app data before the change');
+    expect(service.calls, isNot(contains('loadProfile')));
+
+    await expectLater(
+      auth.replaceTemporaryPassword(
+          temporaryPassword: 'wrong', newPassword: 'NewPass123'),
+      throwsA(isA<AuthException>()),
+    );
+    expect(auth.lastError, contains('temporary password is incorrect'));
+    expect(auth.requiredPasswordChange, isNotNull);
+
+    await auth.replaceTemporaryPassword(
+        temporaryPassword: 'Temp-Pass-42', newPassword: 'NewPass123');
+    await _settle();
+    expect(auth.requiredPasswordChange, isNull);
+    expect(auth.userModel?.fullName, 'Test Diver');
+    expect(
+        service.calls,
+        containsAllInOrder(<String>[
+          'changePassword',
+          'completeTemporaryPasswordChange',
+          'loadProfile'
+        ]));
+  });
+
+  test('server lock without status still shows the password screen', () async {
+    final service = _LockedProfileService();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await _settle();
+    expect(auth.requiredPasswordChange, isNotNull);
+    expect(auth.userModel, isNull);
+  });
+
+  test('temporary password error messages are friendly', () {
+    expect(
+        AuthProvider.temporaryPasswordErrorMessage(
+            Exception('temporary_password_expired')),
+        contains('expired'));
+    expect(
+        AuthProvider.temporaryPasswordErrorMessage(
+            Exception('password_not_changed')),
+        contains('different'));
+  });
+
   group('helpers', () {
     test('device secrets are 43-character base64url values', () {
       final secret = DeviceIdentity.generateSecret(Random(7));
@@ -373,4 +535,274 @@ void main() {
           pending.secondsUntilResend(sent.add(const Duration(seconds: 61))), 0);
     });
   });
+  test('failed completion retries without the invalidated temporary password',
+      () async {
+    final service = _FakeAuthService()..completionFailures = 1;
+    service.status = service.pendingStatus();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await expectLater(
+        auth.replaceTemporaryPassword(
+            temporaryPassword: 'Temp-Pass-42',
+            newPassword: 'ReplacementPassword42'),
+        throwsA(isA<SocketException>()));
+    expect(auth.userModel, isNull);
+    expect(auth.requiredPasswordChange, isNotNull);
+    expect(auth.passwordCompletionOnly, isTrue);
+    await auth.retryTemporaryPasswordCompletion();
+    expect(auth.requiredPasswordChange, isNull);
+    expect(auth.userModel, isNotNull);
+    expect(service.calls.where((c) => c == 'changePassword'), hasLength(1));
+    expect(service.calls.where((c) => c == 'completeTemporaryPasswordChange'),
+        hasLength(2));
+    auth.dispose();
+  });
+
+  test('restart restores completion-only state from the server witness',
+      () async {
+    final service = _FakeAuthService()..passwordChanged = true;
+    service.status = service.pendingStatus('ready_to_complete');
+    service._signedIn();
+    final auth = _provider(service);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(auth.passwordCompletionOnly, isTrue);
+    await auth.retryTemporaryPasswordCompletion();
+    expect(auth.userModel, isNotNull);
+    expect(service.calls, isNot(contains('changePassword')));
+    auth.dispose();
+  });
+
+  test('lost completion response is reconciled without another password change',
+      () async {
+    final service = _FakeAuthService()..loseCompletionResponse = true;
+    service.status = service.pendingStatus();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await expectLater(
+        auth.replaceTemporaryPassword(
+            temporaryPassword: 'Temp-Pass-42',
+            newPassword: 'ReplacementPassword42'),
+        throwsA(isA<SocketException>()));
+    expect(auth.userModel, isNull);
+    await auth.retryTemporaryPasswordCompletion();
+    expect(auth.userModel, isNotNull);
+    expect(service.calls.where((c) => c == 'changePassword'), hasLength(1));
+    expect(service.calls.where((c) => c == 'completeTemporaryPasswordChange'),
+        hasLength(1));
+    auth.dispose();
+  });
+
+  test('uncertain Auth response reconciles a real server witness', () async {
+    final service = _FakeAuthService()
+      ..changeError = const SocketException('Uncertain response');
+    service.status = service.pendingStatus();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await expectLater(
+        auth.replaceTemporaryPassword(
+            temporaryPassword: 'Temp-Pass-42',
+            newPassword: 'ReplacementPassword42'),
+        throwsA(isA<SocketException>()));
+    expect(auth.passwordCompletionOnly, isTrue);
+    await auth.retryTemporaryPasswordCompletion();
+    expect(auth.userModel, isNotNull);
+    expect(service.calls.where((c) => c == 'changePassword'), hasLength(1));
+    auth.dispose();
+  });
+
+  test(
+      'profile retry after committed completion does not repeat replacement or completion',
+      () async {
+    final service = _FakeAuthService()
+      ..profileError = const SocketException('Profile unavailable');
+    service.status = service.pendingStatus();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await auth.replaceTemporaryPassword(
+        temporaryPassword: 'Temp-Pass-42',
+        newPassword: 'ReplacementPassword42');
+    expect(auth.requiredPasswordChange, isNull);
+    expect(auth.userModel, isNull);
+    service.profileError = null;
+    await auth.refreshProfile();
+    expect(auth.userModel, isNotNull);
+    expect(service.calls.where((c) => c == 'changePassword'), hasLength(1));
+    expect(service.calls.where((c) => c == 'completeTemporaryPasswordChange'),
+        hasLength(1));
+    auth.dispose();
+  });
+
+  test(
+      'unavailable status cannot authorize replacement, completion, or profile loading',
+      () async {
+    final service = _FakeAuthService()
+      ..statusError = const SocketException('Status unavailable');
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    expect(auth.requiredPasswordChange?.available, isFalse);
+    await expectLater(
+        auth.retryTemporaryPasswordCompletion(), throwsStateError);
+    expect(service.calls, isNot(contains('changePassword')));
+    expect(service.calls, isNot(contains('completeTemporaryPasswordChange')));
+    expect(service.calls, isNot(contains('loadProfile')));
+    auth.dispose();
+  });
+
+  test(
+      'concurrent submission and sign-out cannot restore a completed account locally',
+      () async {
+    final service = _FakeAuthService()..completionPause = Completer<void>();
+    service.status = service.pendingStatus();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    final first = auth.replaceTemporaryPassword(
+        temporaryPassword: 'Temp-Pass-42',
+        newPassword: 'ReplacementPassword42');
+    while (!service.calls.contains('completeTemporaryPasswordChange')) {
+      await _settle();
+    }
+    await expectLater(
+        auth.retryTemporaryPasswordCompletion(), throwsStateError);
+    await auth.signOut();
+    service.completionPause!.complete();
+    await first;
+    expect(auth.isAuthenticated, isFalse);
+    expect(auth.userModel, isNull);
+    expect(service.calls, isNot(contains('loadProfile')));
+    auth.dispose();
+  });
+
+  test(
+      'account switching discards late completion results and releases busy state',
+      () async {
+    final service = _FakeAuthService()..completionPause = Completer<void>();
+    service.status = service.pendingStatus();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    final first = auth.replaceTemporaryPassword(
+        temporaryPassword: 'Temp-Pass-42',
+        newPassword: 'ReplacementPassword42');
+    while (!service.calls.contains('completeTemporaryPasswordChange')) {
+      await _settle();
+    }
+    service.status = AccountStatus.none;
+    service._session = Session(
+        accessToken: 'header.payload.signature',
+        tokenType: 'bearer',
+        user: const User(
+            id: '00000000-0000-4000-8000-000000000099',
+            appMetadata: {},
+            userMetadata: {},
+            aud: 'authenticated',
+            createdAt: '2026-12-10T00:00:00Z'));
+    service._events.add(AuthState(AuthChangeEvent.signedIn, service._session));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    service.completionPause!.complete();
+    await first;
+    expect(auth.userModel?.uid, '00000000-0000-4000-8000-000000000099');
+    expect(auth.isBusy, isFalse);
+    expect(auth.passwordCompletionOnly, isFalse);
+    auth.dispose();
+  });
+
+  test(
+      'session expiry during completion keeps the gate and permits fresh sign-in',
+      () async {
+    final service = _FakeAuthService()..completionFailures = 1;
+    service.status = service.pendingStatus();
+    final auth = _provider(service);
+    await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+    await expectLater(
+        auth.replaceTemporaryPassword(
+            temporaryPassword: 'Temp-Pass-42',
+            newPassword: 'ReplacementPassword42'),
+        throwsA(isA<SocketException>()));
+    service.statusError =
+        const AuthException('Session expired', code: 'session_not_found');
+    await expectLater(
+        auth.retryTemporaryPasswordCompletion(), throwsStateError);
+    expect(auth.requiredPasswordChange, isNotNull);
+    expect(auth.userModel, isNull);
+    expect(auth.passwordCompletionOnly, isTrue);
+    service.statusError = null;
+    await auth.signOut();
+    await auth.signIn(
+        email: 'diver@example.invalid', password: 'ReplacementPassword42');
+    expect(auth.passwordCompletionOnly, isTrue);
+    await auth.retryTemporaryPasswordCompletion();
+    expect(auth.userModel, isNotNull);
+    expect(service.calls.where((c) => c == 'changePassword'), hasLength(1));
+    auth.dispose();
+  });
+
+  test(
+      'expired or reissuing credentials cannot submit a native password update',
+      () async {
+    for (final state in ['expired', 'reissuing']) {
+      final service = _FakeAuthService();
+      service.status = AccountStatus(
+          mustChangePassword: true,
+          issuanceId: _FakeAuthService.issuance,
+          completionState: state,
+          temporaryPasswordExpired: state == 'expired');
+      final auth = _provider(service);
+      await auth.signIn(email: 'diver@example.invalid', password: 'pw');
+      await expectLater(
+          auth.replaceTemporaryPassword(
+              temporaryPassword: 'Temp-Pass-42',
+              newPassword: 'ReplacementPassword42'),
+          throwsStateError);
+      expect(auth.userModel, isNull);
+      expect(service.calls, isNot(contains('changePassword')));
+      expect(service.calls, isNot(contains('completeTemporaryPasswordChange')));
+      auth.dispose();
+    }
+  });
+
+  for (final width in [360.0, 1400.0]) {
+    testWidgets('completion-only screen hides credentials at width $width',
+        (tester) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final service = _FakeAuthService()..passwordChanged = true;
+      service.status = service.pendingStatus('ready_to_complete');
+      final auth = _provider(service);
+      await tester.runAsync(
+          () => auth.signIn(email: 'diver@example.invalid', password: 'pw'));
+      await tester.pumpWidget(ChangeNotifierProvider.value(
+          value: auth,
+          child: MaterialApp(
+              builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(textScaler: const TextScaler.linear(2)),
+                  child: child!),
+              home: const ForcePasswordChangeScreen())));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('temporary-password')), findsNothing);
+      expect(find.byKey(const Key('new-password')), findsNothing);
+      expect(find.byKey(const Key('retry-account-completion')), findsOneWidget);
+      await tester
+          .ensureVisible(find.byKey(const Key('retry-account-completion')));
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const Key('retry-account-completion')));
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      });
+      await tester.pumpAndSettle();
+      expect(service.calls, isNot(contains('changePassword')));
+      expect(auth.userModel, isNotNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      auth.dispose();
+    });
+  }
+}
+
+/// Server refuses data with password_change_required (older app state).
+class _LockedProfileService extends _FakeAuthService {
+  @override
+  Future<UserModel> loadProfile(User user) async {
+    calls.add('loadProfile');
+    throw Exception('PostgrestException(message: password_change_required)');
+  }
 }

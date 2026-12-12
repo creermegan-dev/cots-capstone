@@ -14,6 +14,7 @@ import '../user/dashboard_screen.dart';
 import '../landing/landing_page.dart';
 import 'auth_navigation.dart';
 import 'email_code_verification_screen.dart';
+import 'force_password_change_screen.dart';
 import '../../widgets/cots_loading_skeleton.dart';
 
 /// Routes guests to [LandingPage]; experts to [ExpertShellScreen]; admins to
@@ -41,6 +42,8 @@ class AuthWrapper extends StatelessWidget {
             body: CotsPageLoading(
                 layout: CotsSkeletonLayout.profile, label: 'Loading account'),
           );
+        } else if (auth.requiredPasswordChange != null) {
+          destination = const ForcePasswordChangeScreen();
         } else if (auth.userModel == null) {
           destination = Scaffold(
             body: SafeArea(

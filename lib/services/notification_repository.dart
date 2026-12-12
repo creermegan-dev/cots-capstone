@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -25,7 +27,9 @@ abstract final class NotificationRepository {
       'id,recipient_id,read_at,created_at,'
       'workflow_events(action,details,capture_id,request_id,created_at)';
 
-  static const _supabaseRefresh = Duration(seconds: 15);
+  /// New notices arrive through Supabase Realtime immediately; this slower
+  /// re-check only covers a dropped realtime connection.
+  static const _supabaseFallbackRefresh = Duration(seconds: 60);
 
   static CollectionReference<Map<String, dynamic>> get _collection =>
       FirebaseFirestore.instance.collection(RecordCollection.notifications);
@@ -116,6 +120,26 @@ abstract final class NotificationRepository {
     await _collection.doc(notificationId).update({'is_read': true});
   }
 
+  /// Marks a notification unread again, so it shows as new and counts in
+  /// the badge.
+  static Future<void> markUnread(String notificationId) async {
+    if (_useSupabase) {
+      await Supabase.instance.client.rpc<dynamic>(
+        'mark_notification_unread',
+        params: {'nid': notificationId},
+      );
+      return;
+    }
+    if (deferFirebaseUntilFirstUse) {
+      throw StateError('Mark as unread is not available on this device.');
+    }
+    await _collection.doc(notificationId).update({'is_read': false});
+  }
+
+  /// Marks one notification read or unread.
+  static Future<void> setRead(AppNotification notification, bool read) =>
+      read ? markRead(notification.id) : markUnread(notification.id);
+
   static Future<void> markAllRead(List<AppNotification> notifications) async {
     final unread = notifications.where((item) => !item.isRead).toList();
     if (unread.isEmpty) return;
@@ -201,21 +225,88 @@ abstract final class NotificationRepository {
     });
   }
 
+  /// Real-time notifications: the list loads once, then reloads whenever
+  /// Supabase Realtime reports a change to the person's notifications
+  /// (new, read, unread, or cleared), so the badge and list update without
+  /// refreshing the page. Realtime only delivers the person's own rows
+  /// (notifications_read policy).
   static Stream<List<AppNotification>> _watchSupabase({
     required bool workflowOnly,
-  }) async* {
-    var first = true;
-    while (true) {
-      if (!first) await Future<void>.delayed(_supabaseRefresh);
-      first = false;
+  }) {
+    late final StreamController<List<AppNotification>> controller;
+    RealtimeChannel? channel;
+    Timer? fallback;
+    var loading = false;
+    var reloadAgain = false;
+
+    Future<void> reload() async {
+      if (controller.isClosed) return;
+      if (loading) {
+        reloadAgain = true;
+        return;
+      }
+      loading = true;
       try {
-        yield await _loadSupabase(workflowOnly: workflowOnly);
-      } catch (error, stackTrace) {
-        // Report the problem but keep refreshing, so a brief network drop
-        // does not leave the list broken until the screen is reopened.
-        yield* Stream<List<AppNotification>>.error(error, stackTrace);
+        do {
+          reloadAgain = false;
+          try {
+            final items = await _loadSupabase(workflowOnly: workflowOnly);
+            if (!controller.isClosed) controller.add(items);
+          } catch (error, stackTrace) {
+            // Report the problem but keep listening, so a brief network
+            // drop does not leave the list broken until the screen reopens.
+            if (!controller.isClosed) controller.addError(error, stackTrace);
+          }
+        } while (reloadAgain && !controller.isClosed);
+      } finally {
+        loading = false;
       }
     }
+
+    controller = StreamController<List<AppNotification>>(
+      onListen: () {
+        unawaited(reload());
+        final client = Supabase.instance.client;
+        final uid = client.auth.currentUser?.id;
+        if (uid != null) {
+          channel = client
+              .channel('notifications:$uid:${identityHashCode(controller)}')
+              .onPostgresChanges(
+                event: PostgresChangeEvent.all,
+                schema: 'public',
+                table: 'notifications',
+                filter: PostgresChangeFilter(
+                  type: PostgresChangeFilterType.eq,
+                  column: 'recipient_id',
+                  value: uid,
+                ),
+                callback: (_) => unawaited(reload()),
+              )
+              .subscribe((status, [error]) {
+            // Catch up on anything that arrived while (re)connecting.
+            if (status == RealtimeSubscribeStatus.subscribed) {
+              unawaited(reload());
+            }
+          });
+        }
+        fallback = Timer.periodic(
+            _supabaseFallbackRefresh, (_) => unawaited(reload()));
+      },
+      onCancel: () async {
+        fallback?.cancel();
+        final active = channel;
+        channel = null;
+        if (active != null) {
+          try {
+            await Supabase.instance.client.removeChannel(active);
+          } catch (_) {
+            // The connection is closing anyway.
+          }
+        }
+        unawaited(controller.close());
+      },
+    );
+    return controller.stream;
   }
 
   static Future<List<AppNotification>> _loadSupabase({

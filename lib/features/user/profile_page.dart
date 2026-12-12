@@ -18,7 +18,7 @@ import '../../services/profile_photo_service.dart';
 import '../../widgets/profile_avatar.dart';
 import '../../widgets/cots_logo.dart';
 
-const String _appVersion = '1.0.3+4';
+const String _appVersion = '1.0.5+6';
 
 const List<String> _kRoleOptions = UserModel.positionOptions;
 
@@ -1249,8 +1249,8 @@ class _ChangePasswordPageState extends State<ChangePasswordPage> {
               show: _showNext,
               onToggle: () => setState(() => _showNext = !_showNext),
               validator: (v) {
-                if (v == null || v.length < 8) {
-                  return 'Use at least 8 characters';
+                if (v == null || v.length < 12) {
+                  return 'Use at least 12 characters';
                 }
                 return null;
               },
@@ -1493,17 +1493,17 @@ class AboutPage extends StatelessWidget {
                 const _AboutRow(label: 'Version', value: _appVersion),
                 const _AboutDivider(),
                 const _AboutRow(
-                  label: 'Developer',
+                  label: 'System Developer',
                   value: 'Megan Creer',
                 ),
                 const _AboutDivider(),
                 const _AboutRow(
                   label: 'Project Manager',
-                  value: 'Angek Lyhksine Mayor',
+                  value: 'Angel Lyhksine Mayor',
                 ),
                 const _AboutDivider(),
                 const _AboutRow(
-                  label: 'Project Analyst',
+                  label: 'System Analyst',
                   value: 'Meariell Deace Bantillo',
                 ),
                 const _AboutDivider(),

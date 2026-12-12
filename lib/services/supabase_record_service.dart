@@ -297,17 +297,10 @@ abstract final class SupabaseRecordService {
   static Future<String> recordExpertDecision({
     required String captureId,
     required bool approve,
+    required List<String> detectionItemIds,
     required List<PerCotsAdminDecision> itemDecisions,
     required String reason,
   }) async {
-    final rows = await _client
-        .from('detection_items')
-        .select('id,item_index')
-        .eq('capture_id', captureId)
-        .order('item_index');
-    final itemIds = [
-      for (final row in rows as List) (row as Map)['id'].toString(),
-    ];
     final result = await _client.rpc<dynamic>(
       'record_expert_decision',
       params: <String, dynamic>{
@@ -317,7 +310,10 @@ abstract final class SupabaseRecordService {
         'reason_text': expertReason(reason, approve: approve),
         'corrected': null,
         'item_results': approve
-            ? buildExpertItemResults(itemIds: itemIds, decisions: itemDecisions)
+            ? buildExpertItemResults(
+                itemIds: detectionItemIds,
+                decisions: itemDecisions,
+              )
             : const <Map<String, String>>[],
       },
     );
@@ -334,6 +330,12 @@ abstract final class SupabaseRecordService {
     if (itemIds.length != decisions.length) {
       throw StateError(
         'This record changed since it was opened. Reload it and review again.',
+      );
+    }
+    if (itemIds.any((id) => id.isEmpty) ||
+        itemIds.toSet().length != itemIds.length) {
+      throw StateError(
+        'The detection identities could not be matched. Reload the record before reviewing it again.',
       );
     }
     return [
@@ -671,6 +673,7 @@ abstract final class SupabaseRecordService {
     final boxes = [
       for (final item in items)
         CotsBoundingBox(
+          detectionItemId: item['id']?.toString(),
           x1: (item['x1'] as num).toDouble(),
           y1: (item['y1'] as num).toDouble(),
           x2: (item['x2'] as num).toDouble(),

@@ -77,6 +77,14 @@ class _AdminNotificationsScreenState extends State<AdminNotificationsScreen> {
     }
   }
 
+  Future<void> _toggleRead(AppNotification notification) async {
+    try {
+      await NotificationRepository.setRead(notification, !notification.isRead);
+    } catch (error) {
+      _showMessage('Could not update notification: $error');
+    }
+  }
+
   Future<void> _markAllRead(List<AppNotification> notifications) async {
     try {
       await NotificationRepository.markAllRead(notifications);
@@ -205,6 +213,7 @@ class _AdminNotificationsScreenState extends State<AdminNotificationsScreen> {
                     _NotificationTile(
                       notification: notifications[i],
                       onTap: () => _markRead(notifications[i]),
+                      onToggleRead: () => _toggleRead(notifications[i]),
                     ),
                   ],
               ],
@@ -247,10 +256,15 @@ class _AdminNotificationsScreenState extends State<AdminNotificationsScreen> {
 }
 
 class _NotificationTile extends StatelessWidget {
-  const _NotificationTile({required this.notification, required this.onTap});
+  const _NotificationTile({
+    required this.notification,
+    required this.onTap,
+    this.onToggleRead,
+  });
 
   final AppNotification notification;
   final VoidCallback onTap;
+  final VoidCallback? onToggleRead;
 
   @override
   Widget build(BuildContext context) {
@@ -279,6 +293,19 @@ class _NotificationTile extends StatelessWidget {
           Icons.swap_horiz_rounded,
           AdminColors.statPurple
         ),
+      'account_registered' => (
+          Icons.person_add_alt_1_outlined,
+          AdminColors.statBlue
+        ),
+      'account_activated' => (
+          Icons.how_to_reg_outlined,
+          AdminColors.statGreen
+        ),
+      'temporary_password_expired' => (
+          Icons.timer_off_outlined,
+          AdminColors.statYellow
+        ),
+      'device_trusted' => (Icons.devices_outlined, AdminColors.statPurple),
       _ => (Icons.description_outlined, AdminColors.statBlue),
     };
     final createdAt = notification.createdAt;
@@ -345,6 +372,21 @@ class _NotificationTile extends StatelessWidget {
                             height: 8,
                             decoration: BoxDecoration(
                                 color: color, shape: BoxShape.circle),
+                          ),
+                        if (onToggleRead != null)
+                          IconButton(
+                            tooltip: notification.isRead
+                                ? 'Mark as unread'
+                                : 'Mark as read',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: onToggleRead,
+                            icon: Icon(
+                              notification.isRead
+                                  ? Icons.mark_email_unread_outlined
+                                  : Icons.mark_email_read_outlined,
+                              size: 20,
+                              color: AdminColors.muted,
+                            ),
                           ),
                       ],
                     ),

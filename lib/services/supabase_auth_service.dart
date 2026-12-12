@@ -1,8 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/supabase_auth_callback.dart';
+import '../core/secure_supabase_local_storage.dart';
+import '../models/account_status.dart';
 import '../models/user_model.dart';
 
 class SupabaseAuthService {
@@ -34,6 +37,16 @@ class SupabaseAuthService {
         organization: organization,
       ),
     );
+    // Supabase does not report an already-registered email as an error: it
+    // returns a look-alike user with no sign-in identities and sends nothing.
+    // Warn the person instead of showing a code screen that never gets a code.
+    if (isExistingAccountResponse(response)) {
+      throw const AuthException(
+        'This email is already registered.',
+        statusCode: '422',
+        code: 'user_already_exists',
+      );
+    }
     if (response.session != null) {
       await updateProfile(
         fullName: fullName,
@@ -45,6 +58,15 @@ class SupabaseAuthService {
     return response;
   }
 
+  /// True when a sign-up response is Supabase's placeholder for an email that
+  /// already has an account (no session and an empty identities list).
+  static bool isExistingAccountResponse(AuthResponse response) {
+    final user = response.user;
+    return response.session == null &&
+        user != null &&
+        (user.identities?.isEmpty ?? false);
+  }
+
   Future<void> resendSignupConfirmation(String email) {
     return _client.auth.resend(
       type: OtpType.signup,
@@ -52,6 +74,61 @@ class SupabaseAuthService {
       emailRedirectTo: SupabaseAuthCallback.redirectUrl,
     );
   }
+
+  /// Activity Log actions the app may report about its own account
+  /// (see public.log_activity in 20261126000100_activity_logs.sql).
+  static const String activityLogin = 'login';
+  static const String activityLogout = 'logout';
+  static const String activityPasswordChanged = 'password_changed';
+
+  /// Records the signed-in user's own sign-in, sign-out, or password change
+  /// in the Activity Logs. Best effort: it never throws and gives up after a
+  /// few seconds, so logging can never block or slow down authentication.
+  Future<void> logActivity(String activity,
+      {String outcome = 'success'}) async {
+    try {
+      await _client.rpc<dynamic>(
+        'log_activity',
+        params: <String, dynamic>{
+          'activity': activity,
+          'outcome': outcome,
+          'info': <String, dynamic>{'platform': defaultTargetPlatform.name},
+        },
+      ).timeout(const Duration(seconds: 3));
+    } catch (_) {
+      debugPrint('Activity log could not be recorded.');
+    }
+  }
+
+  /// Whether this account must still replace an Administrator-issued
+  /// temporary password (public.account_status).
+  Future<AccountStatus> accountStatus() async {
+    final result = await _client.rpc<dynamic>('account_status');
+    return AccountStatus.fromJson(result);
+  }
+
+  /// Unlocks the account after the temporary password has been replaced.
+  /// The server checks that the password really changed.
+  Future<void> completePasswordChange() async {
+    await _client.rpc<dynamic>('complete_password_change');
+  }
+
+  /// Retry independently of Auth.updateUser; the server binds the witness to
+  /// this issuance and returns success only after the transaction commits.
+  Future<AccountStatus> completeTemporaryPasswordChange(String issuance) async {
+    final result = await _client.rpc<dynamic>(
+        'complete_temporary_password_change',
+        params: {'issuance': issuance});
+    final status = AccountStatus.fromJson(result);
+    if (!status.completed) throw StateError('Account completion unconfirmed');
+    return status;
+  }
+
+  Future<void> restrictSessionPersistence() =>
+      SecureSupabaseLocalStorage.restrict();
+
+  Future<void> authorizeSessionPersistence(Session session) =>
+      SecureSupabaseLocalStorage.authorize(session);
 
   /// Result of [registerDevice].
   static const String deviceTrusted = 'trusted';

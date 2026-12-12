@@ -198,6 +198,7 @@ abstract final class CaptureService {
     required bool adminConfirmed,
     required bool adminRejected,
     required String reviewedBy,
+    required List<String> detectionItemIds,
     required List<PerCotsAdminDecision> cotsDecisions,
     String reason = '',
   }) async {
@@ -211,6 +212,7 @@ abstract final class CaptureService {
       await SupabaseRecordService.recordExpertDecision(
         captureId: captureId,
         approve: adminConfirmed && !adminRejected,
+        detectionItemIds: detectionItemIds,
         itemDecisions: cotsDecisions,
         reason: reason,
       );

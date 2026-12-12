@@ -1,5 +1,10 @@
 # Authentication manual acceptance checklist
 
+Release-stabilization note (2026-12-11): this remains a manual checklist.
+Existing checked statements are historical notes, not new hosted verification.
+Pending boxes remain pending. See the [focused local plan](RELEASE_FOCUSED_VERIFICATION_PLAN.md)
+for the accepted automated baseline and remaining checks.
+
 Run these checks during the group testing session with dedicated test email
 addresses. Do not use an Administrator or Expert account for Diver signup.
 
@@ -31,7 +36,7 @@ is no longer used.
 - [ ] Enter a wrong code. Pass when a clear error appears and nothing loads.
 - [ ] Enter the correct code. Pass when the account opens, the profile shows
       the submitted name, phone, job title, and organization, and field work
-      is still blocked until Administrator approval.
+      is still blocked until Expert personnel verification.
 - [ ] Sign out and sign in again on the same device. Pass when no code is
       requested.
 - [ ] Sign in to the same account on a second device (or after reinstalling).

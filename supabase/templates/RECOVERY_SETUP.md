@@ -1,5 +1,14 @@
 # Email-code password recovery
 
+> Phase 1A local implementation: the new receipt-backed endpoint supersedes the
+> direct-client protocol below. See [the integrity and rollout guide](../../docs/PASSWORD_RECOVERY_INTEGRITY.md).
+> No hosted settings, secrets, functions, or migrations have been changed by this implementation.
+
+## Legacy protocol (older APKs)
+
+> Updated 2026-11-26: `recovery.html` is now the branded COTS Monitor template.
+> See `EMAIL_TEMPLATES_SETUP.md` for all three templates and their subjects.
+
 The app's Forgot Password flow calls Supabase `/recover`, verifies the code
 with `OtpType.recovery`, and updates the password with a separate in-memory
 Auth client. It never uses a privileged key, trusts a device, edits a role, or

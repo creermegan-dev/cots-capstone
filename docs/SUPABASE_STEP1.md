@@ -129,7 +129,8 @@ trusted inserts; role uniqueness is not a client-side check.
 | Caller | Operations |
 | --- | --- |
 | Authenticated, with internal actor checks | request/propose/respond/close reassignment; link evidence; record Expert decisions/assessments; mark own notification read; request/approve supervised recovery |
-| Administrator checked in PostgreSQL | verify/unverify or deactivate ordinary personnel; approve ordinary/Expert recovery |
+| Expert checked in PostgreSQL | verify/unverify or deactivate ordinary nonprivileged personnel |
+| Administrator checked in PostgreSQL | approve ordinary/Expert recovery |
 | Staff checked in PostgreSQL | minimal eligible directory |
 | Trusted backend only | initial role appointment/setup; record verified-media receipt; finalize capture/survey/elimination |
 

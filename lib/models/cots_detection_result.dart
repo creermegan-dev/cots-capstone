@@ -29,6 +29,7 @@ class CotsBoundingBox {
     required this.x2,
     required this.y2,
     required this.score,
+    this.detectionItemId,
   });
 
   final double x1;
@@ -36,6 +37,10 @@ class CotsBoundingBox {
   final double x2;
   final double y2;
   final double score;
+
+  /// Stable Supabase detection-item identity, present on persisted records.
+  /// Kept separate from geometry serialization used for new detections.
+  final String? detectionItemId;
 
   int get confidencePercent => (score.clamp(0.0, 1.0) * 100).round();
 

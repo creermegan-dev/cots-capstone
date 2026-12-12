@@ -21,6 +21,9 @@ class UserModel {
     this.fieldPersonnelVerified = false,
     this.personnelVerifiedBy = '',
     this.personnelVerifiedAt,
+    this.mustChangePassword = false,
+    this.emailConfirmedAt,
+    this.lastSignInAt,
   });
 
   static const String defaultAccountRole = 'user';
@@ -64,6 +67,14 @@ class UserModel {
   final bool fieldPersonnelVerified;
   final String personnelVerifiedBy;
   final DateTime? personnelVerifiedAt;
+
+  /// Administrator-created account that has not yet replaced its emailed
+  /// temporary password (Supabase only; not stored in Firestore).
+  final bool mustChangePassword;
+
+  /// From Supabase Auth, Administrator directory only (null elsewhere).
+  final DateTime? emailConfirmedAt;
+  final DateTime? lastSignInAt;
 
   bool get isVerifiedFieldPersonnel =>
       fieldPersonnelVerified && isActive && !isAdmin && !isExpert;
@@ -196,6 +207,9 @@ class UserModel {
       fieldPersonnelVerified: row['field_verified'] as bool? ?? false,
       personnelVerifiedBy: row['verified_by'] as String? ?? '',
       personnelVerifiedAt: _dateTimeFromDynamic(row['verified_at']),
+      mustChangePassword: row['must_change_password'] as bool? ?? false,
+      emailConfirmedAt: _dateTimeFromDynamic(row['email_confirmed_at']),
+      lastSignInAt: _dateTimeFromDynamic(row['last_sign_in_at']),
     );
   }
 
@@ -242,6 +256,9 @@ class UserModel {
     bool? fieldPersonnelVerified,
     String? personnelVerifiedBy,
     DateTime? personnelVerifiedAt,
+    bool? mustChangePassword,
+    DateTime? emailConfirmedAt,
+    DateTime? lastSignInAt,
   }) {
     return UserModel(
       uid: uid ?? this.uid,
@@ -259,6 +276,9 @@ class UserModel {
           fieldPersonnelVerified ?? this.fieldPersonnelVerified,
       personnelVerifiedBy: personnelVerifiedBy ?? this.personnelVerifiedBy,
       personnelVerifiedAt: personnelVerifiedAt ?? this.personnelVerifiedAt,
+      mustChangePassword: mustChangePassword ?? this.mustChangePassword,
+      emailConfirmedAt: emailConfirmedAt ?? this.emailConfirmedAt,
+      lastSignInAt: lastSignInAt ?? this.lastSignInAt,
     );
   }
 

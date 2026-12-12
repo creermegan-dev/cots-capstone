@@ -2,18 +2,29 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../../models/user_model.dart';
+import '../../../services/admin_account_service.dart';
 import '../../../services/personnel_repository.dart';
 import '../models/admin_user_models.dart';
 import '../theme/admin_theme.dart';
 import '../widgets/admin_dashboard_header.dart';
+import '../widgets/admin_add_user_dialog.dart';
 import '../widgets/admin_data_table.dart';
 import '../widgets/admin_user_profile_modal.dart';
 import '../../../widgets/cots_loading_skeleton.dart';
 
 class AdminUsersScreen extends StatefulWidget {
-  const AdminUsersScreen({super.key, this.usersStream});
+  const AdminUsersScreen({
+    super.key,
+    this.usersStream,
+    this.createAccount,
+    this.resendCredentials,
+  });
 
   final Stream<List<UserModel>>? usersStream;
+
+  /// Replaced in tests; defaults to the admin-create-user Edge Function.
+  final CreateAccount? createAccount;
+  final ResendCredentials? resendCredentials;
 
   @override
   State<AdminUsersScreen> createState() => _AdminUsersScreenState();
@@ -27,16 +38,28 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   int _page = 0;
   int _rowsPerPage = 10;
 
+  /// Loaded once per refresh (not on every rebuild); [_reloadUsers] fetches
+  /// the directory again after Add user, Resend, or the Refresh button.
+  late Stream<List<UserModel>> _usersStream = _fetchUsers();
+
+  Stream<List<UserModel>> _fetchUsers() =>
+      widget.usersStream ?? PersonnelRepository.watchUsers();
+
+  void _reloadUsers() {
+    if (!mounted) return;
+    setState(() => _usersStream = _fetchUsers());
+  }
+
   static const List<AdminDataTableColumn> _tableColumns = [
     AdminDataTableColumn('User ID', 100),
     AdminDataTableColumn('Name', 200),
     AdminDataTableColumn('Email', 260),
     AdminDataTableColumn('Role', 200, headerAlign: TextAlign.center),
     AdminDataTableColumn('Organization', 180),
-    AdminDataTableColumn('Status', 100, headerAlign: TextAlign.center),
+    AdminDataTableColumn('Status', 150, headerAlign: TextAlign.center),
     AdminDataTableColumn('Expert verification', 180),
     AdminDataTableColumn('Date Joined', 120),
-    AdminDataTableColumn('Actions', 96, headerAlign: TextAlign.right),
+    AdminDataTableColumn('Actions', 124, headerAlign: TextAlign.right),
   ];
 
   static const _roles = [
@@ -89,6 +112,12 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                 : DateFormat('MMM d, yyyy').format(user.createdAt!),
             phone: user.phoneNumber,
             assignedArea: user.assignedArea,
+            awaitingFirstSignIn: user.mustChangePassword,
+            emailVerified: user.emailConfirmedAt != null,
+            lastSignIn: user.lastSignInAt == null
+                ? 'Never signed in'
+                : DateFormat('MMM d, yyyy h:mm a')
+                    .format(user.lastSignInAt!.toLocal()),
           ),
         )
         .toList();
@@ -120,12 +149,54 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     showAdminUserProfileDialog(context, AdminUserProfileData.fromTableRow(row));
   }
 
+  Future<void> _addUser() async {
+    final result = await showAdminAddUserDialog(
+      context,
+      create: widget.createAccount,
+      resend: widget.resendCredentials,
+    );
+    if (!mounted || result == null) return;
+    _reloadUsers();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(result.emailSent
+            ? 'Account created. Temporary password emailed to ${result.email}.'
+            : 'Account created, but the email was not sent. Use Resend on the user row.'),
+      ),
+    );
+  }
+
+  Future<void> _resendCredentials(AdminUserTableRow row) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final resend =
+          widget.resendCredentials ?? AdminAccountService().resendCredentials;
+      final result = await resend(row.id);
+      if (!mounted) return;
+      _reloadUsers();
+      messenger.showSnackBar(SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(result.emailSent
+            ? 'New temporary password emailed to ${row.email}.'
+            : (result.message ?? 'The email could not be sent. Try again.')),
+      ));
+    } catch (error) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text('$error'),
+      ));
+    }
+  }
+
   void _onUsersHeaderRefresh() {
     if (!mounted) return;
+    _reloadUsers();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         behavior: SnackBarBehavior.floating,
-        content: Text('Users are synchronized with the account directory.'),
+        content: Text('Users refreshed.'),
       ),
     );
   }
@@ -133,7 +204,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<List<UserModel>>(
-      stream: widget.usersStream ?? PersonnelRepository.watchUsers(),
+      stream: _usersStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Center(child: Text('Could not load users: ${snapshot.error}'));
@@ -184,7 +255,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     return AdminDashboardHeader(
       title: 'Users',
       subtitle:
-          'Read-only account directory and personnel verification status. Verification decisions belong to Experts.',
+          'Account directory and personnel verification status. Add Diver accounts here; verification decisions belong to Experts.',
       onRefreshTap: _onUsersHeaderRefresh,
     );
   }
@@ -319,6 +390,12 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                     borderRadius: BorderRadius.circular(10)),
               ),
             ),
+            FilledButton.icon(
+              key: const Key('add-user'),
+              onPressed: _addUser,
+              icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+              label: const Text('Add user'),
+            ),
           ];
           if (narrow) {
             return Column(
@@ -446,12 +523,24 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           style: const TextStyle(fontSize: 12)),
       AdminDataTableCells.cell(
         align: TextAlign.center,
-        child: AdminDataTableBadge(
-          label: r.active ? 'Active' : 'Inactive',
-          foreground: r.active ? AdminColors.statGreen : AdminColors.statRed,
-          background: (r.active ? AdminColors.statGreen : AdminColors.statRed)
-              .withValues(alpha: 0.14),
-        ),
+        child: r.awaitingFirstSignIn
+            ? Tooltip(
+                message: 'Created by the Administrator. Waiting for the '
+                    'person to sign in and set their own password.',
+                child: AdminDataTableBadge(
+                  label: 'Pending setup',
+                  foreground: AdminColors.statYellow,
+                  background: AdminColors.statYellow.withValues(alpha: 0.16),
+                ),
+              )
+            : AdminDataTableBadge(
+                label: r.active ? 'Active' : 'Inactive',
+                foreground:
+                    r.active ? AdminColors.statGreen : AdminColors.statRed,
+                background:
+                    (r.active ? AdminColors.statGreen : AdminColors.statRed)
+                        .withValues(alpha: 0.14),
+              ),
       ),
       AdminDataTableCells.text(r.verificationStatus),
       AdminDataTableCells.text(r.joined,
@@ -462,6 +551,16 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
+            if (r.awaitingFirstSignIn)
+              IconButton(
+                tooltip: 'Resend temporary password',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                onPressed: () => _resendCredentials(r),
+                icon: Icon(Icons.forward_to_inbox_outlined,
+                    size: 20,
+                    color: AdminColors.statYellow.withValues(alpha: 0.95)),
+              ),
             IconButton(
               tooltip: 'View',
               padding: EdgeInsets.zero,

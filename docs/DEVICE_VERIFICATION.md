@@ -9,7 +9,7 @@
 - **Later sign-ins on the same device:** email and password only.
 - **Sign-in on a new device** (another phone, a laptop, or a reinstalled app):
   the password is checked, then a new code is emailed and must be entered.
-- **Administrator approval** is unchanged and still controls field work.
+- **Expert personnel verification** controls field-work eligibility.
 
 Codes are emailed (never SMS), so the feature has no cost.
 

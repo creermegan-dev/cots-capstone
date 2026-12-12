@@ -8,6 +8,7 @@ import '../layout/admin_nav_entries.dart';
 import '../layout/admin_responsive_chrome.dart';
 import '../models/admin_record_table_row.dart';
 import '../theme/admin_theme.dart';
+import 'admin_activity_logs_screen.dart';
 import 'admin_notifications_screen.dart';
 import 'admin_analytics_screen.dart';
 import 'admin_dashboard_screen.dart';
@@ -84,6 +85,7 @@ class _AdminShellScreenState extends State<AdminShellScreen> {
               6 => const AdminReportsScreen(),
               7 => const AdminUsersScreen(),
               8 => const AdminSettingsScreen(),
+              9 => const AdminActivityLogsScreen(),
               _ => AdminPlaceholderScreen(
                   title: kAdminShellPageTitles[
                       _index.clamp(0, kAdminShellPageTitles.length - 1)],

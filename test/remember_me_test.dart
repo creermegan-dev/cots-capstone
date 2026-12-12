@@ -1,20 +1,33 @@
+import 'dart:convert';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cots_monitor/core/remembered_login.dart';
 import 'package:cots_monitor/core/secure_supabase_local_storage.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const _sessionKey = 'cots_monitor.supabase.session.v1';
 const _deviceKey = 'cots_monitor.trusted_device_secret.v1';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const storage = SecureSupabaseLocalStorage();
 
-  setUp(() {
-    FlutterSecureStorage.setMockInitialValues(<String, String>{
-      _sessionKey: '{"saved":"session"}',
-      _deviceKey: 'A' * 43,
-    });
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues(
+        <String, String>{_deviceKey: 'A' * 43});
+    await SecureSupabaseLocalStorage.restrict();
+    // A normal session is persisted only after account/profile authorization.
+    final claims = base64Url.encode(utf8.encode(
+        jsonEncode({'sub': 'normal-user', 'session_id': 'normal-session'})));
+    await SecureSupabaseLocalStorage.authorize(Session(
+        accessToken: 'header.$claims.signature',
+        tokenType: 'bearer',
+        refreshToken: 'synthetic-refresh',
+        user: const User(
+            id: 'normal-user',
+            appMetadata: {},
+            userMetadata: {},
+            aud: 'authenticated',
+            createdAt: '2026-12-10T00:00:00Z')));
   });
 
   test('remember me is on by default and keeps the session', () async {

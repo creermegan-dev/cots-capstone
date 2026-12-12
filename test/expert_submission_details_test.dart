@@ -67,14 +67,14 @@ void main() {
               .record
               .id,
           'b');
-      await tester.ensureVisible(find.text('Approve'));
-      await tester.pumpAndSettle();
-      expect(find.text('Reject'), findsOneWidget);
-      final button = find.ancestor(
-          of: find.text('Approve'),
-          matching: find.byWidgetPredicate((w) => w is InkWell));
-      expect(button, findsWidgets);
-      expect(tester.widget<InkWell>(button.first).onTap, isNotNull);
+      for (final label in ['Approve record', 'Reject record']) {
+        final button = find.widgetWithText(OutlinedButton, label);
+        expect(button, findsOneWidget);
+        expect(tester.widget<OutlinedButton>(button).onPressed, isNotNull);
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        expect(button.hitTestable(), findsOneWidget);
+      }
       expect(tester.takeException(), isNull);
     });
   }

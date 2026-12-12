@@ -27,6 +27,9 @@ final List<AdminNavEntry> kAdminNavEntries = [
   const AdminNavSectionHeader('ADMINISTRATION'),
   const AdminNavItemData(
       icon: Icons.people_outline_rounded, label: 'Users', index: 7),
+  // Added 2026-11-26: read-only audit trail (capstone checklist I.4).
+  const AdminNavItemData(
+      icon: Icons.history_rounded, label: 'Activity Logs', index: 9),
   const AdminNavItemData(
       icon: Icons.settings_outlined, label: 'Settings', index: 8),
 ];
@@ -41,6 +44,7 @@ const List<String> kAdminShellPageTitles = [
   'Reports',
   'Users',
   'Settings',
+  'Activity Logs',
 ];
 
 /// Single source of truth for expert navigation (sidebar + mobile drawer).

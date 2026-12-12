@@ -57,6 +57,15 @@ void main() {
       expect(AuthService.messageFor(error), 'Incorrect email or password.');
     });
 
+    test('reusing the current password gets a clear message', () {
+      const error = AuthException(
+        'New password should be different from the old password.',
+        statusCode: '422',
+        code: 'same_password',
+      );
+      expect(AuthService.messageFor(error), contains('must be different'));
+    });
+
     test('authorization errors use a safe message', () {
       const error =
           PostgrestException(message: 'private detail', code: '42501');

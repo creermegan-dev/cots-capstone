@@ -346,6 +346,9 @@ class _AdminRecordDetailsScreenState extends State<AdminRecordDetailsScreen> {
         adminConfirmed: confirmed,
         adminRejected: !confirmed,
         reviewedBy: reviewedBy,
+        detectionItemIds: [
+          for (final item in _detectionItems) item.box.detectionItemId ?? '',
+        ],
         cotsDecisions: _cotsDecisions,
         reason: _expertCommentsCtrl.text,
       );
@@ -1994,13 +1997,13 @@ class _AdminRecordDetailsScreenState extends State<AdminRecordDetailsScreen> {
           runSpacing: 12,
           children: [
             _RecordReviewActionBtn(
-              label: 'Approve',
+              label: 'Approve record',
               icon: Icons.check_circle_outline_rounded,
               fg: AdminColors.statGreen,
               onPressed: canFinalize ? _onAdminConfirm : null,
             ),
             _RecordReviewActionBtn(
-              label: 'Reject',
+              label: 'Reject record',
               icon: Icons.cancel_outlined,
               fg: AdminColors.statRed,
               onPressed: canFinalize ? _onAdminReject : null,

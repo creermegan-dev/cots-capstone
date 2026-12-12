@@ -86,3 +86,32 @@ app.*.map.json
 # Publish installable packages as GitHub Release assets
 *.apk
 *.aab
+
+# Submission preparation: local diagnostics, backups and machine state
+/.audit_edits_*/
+/.inspection_*/
+/.vscode/settings.json
+*.bak
+*.bak-*
+*.backup
+*.backup-*
+/tool/config.toml.local_ports_backup
+/yolo_crash_log.txt
+/test-results/
+~$*
+/docs/testing/.checklist_qa/before_*.docx
+/docs/testing/.checklist_qa/page-*.png
+/docs/testing/.checklist_qa/checklist.pdf
+/docs/testing/.admin_expert_qa/page-*.png
+/docs/testing/.admin_expert_qa/checklist.pdf
+
+# Private local signing/runtime files and database dumps
+signing_keys.json
+signing-keys.json
+auth-signing-keys.json
+auth-signing-keyset.json
+fresh-credentials.json
+local-secrets.json
+*.dump
+*.sql.gz
+*_dump.sql

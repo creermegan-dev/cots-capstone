@@ -100,7 +100,8 @@ class _SignupScreenState extends State<SignupScreen> {
   String? _validatePassword(String? v) {
     final s = v ?? '';
     if (s.isEmpty) return 'Create a password';
-    if (s.length < 8) return 'Use at least 8 characters';
+    // Matches Supabase Auth minimum_password_length (supabase/config.toml).
+    if (s.length < 12) return 'Use at least 12 characters';
     return null;
   }
 

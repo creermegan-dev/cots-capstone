@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cots_monitor/services/password_recovery_service.dart';
@@ -6,169 +7,169 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-Map<String, dynamic> testUser() => {
-      'id': '00000000-0000-4000-8000-000000000001',
-      'aud': 'authenticated',
-      'email': 'diver@example.invalid',
-      'created_at': '2026-11-01T00:00:00Z',
-      'app_metadata': <String, dynamic>{},
-      'user_metadata': <String, dynamic>{},
-    };
-
-Map<String, dynamic> testSession({bool expired = false}) {
-  final expiry =
-      DateTime.now().millisecondsSinceEpoch ~/ 1000 + (expired ? -60 : 3600);
-  String encode(Object value) =>
-      base64Url.encode(utf8.encode(jsonEncode(value))).replaceAll('=', '');
-  return {
-    'access_token': '${encode({'alg': 'HS256'})}.${encode({
-          'sub': testUser()['id'],
-          'exp': expiry,
-          'amr': [
-            {'method': 'recovery'}
-          ]
-        })}.test',
-    'refresh_token': 'fixture-refresh',
-    'token_type': 'bearer',
-    'expires_in': 3600,
-    'expires_at': expiry,
-    'user': testUser()
-  };
-}
-
 void main() {
-  late List<http.Request> requests;
+  late List<Map<String, dynamic>> calls;
   late SupabaseClient client;
   late PasswordRecoveryService service;
-  var badCode = false;
-  var expired = false;
-  var unknown = false;
-  var emptySession = false;
-  var rejectPassword = false;
+  var badCode = false, expired = false, incomplete = false;
+  var rejectPassword = false, auditPending = false, uncertain = false;
+  var transportFailure = false, malformedRequest = false;
+  Completer<void>? pending;
+  final receipt = List.filled(43, 'r').join();
   setUp(() {
-    requests = [];
-    badCode = false;
-    expired = false;
-    unknown = false;
-    emptySession = false;
-    rejectPassword = false;
+    calls = [];
+    badCode = expired =
+        incomplete = rejectPassword = auditPending = uncertain = false;
+    transportFailure = malformedRequest = false;
+    pending = null;
     client = SupabaseClient(
-      'https://recovery.example.invalid',
-      'fixture-public-key',
-      authOptions: const AuthClientOptions(
-          autoRefreshToken: false, authFlowType: AuthFlowType.implicit),
-      httpClient: MockClient((request) async {
-        requests.add(request);
-        final path = request.url.path;
-        Object body = <String, dynamic>{};
-        int status = 200;
-        if (path.endsWith('/recover') && unknown) {
-          body = {'code': 'user_not_found', 'msg': 'User not found'};
-          status = 400;
-        } else if (path.endsWith('/verify')) {
+        'https://recovery.example.invalid', 'fixture-public-key',
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+        httpClient: MockClient((request) async {
+      // Every action goes to the recovery protocol, never signup, shared Auth,
+      // direct password updates, device trust, or either legacy logging RPC.
+      expect(request.url.path, '/functions/v1/password-recovery');
+      expect(request.method, 'POST');
+      final body = Map<String, dynamic>.from(jsonDecode(request.body) as Map);
+      calls.add(body);
+      Map<String, dynamic> result;
+      var status = 200;
+      switch (body['action']) {
+        case 'request':
+          result = malformedRequest ? {} : {'receipt': receipt};
+        case 'verify':
           if (badCode) {
-            body = {'code': 'otp_expired', 'msg': 'Invalid code'};
             status = 403;
+            result = {'code': 'recovery_unavailable'};
           } else {
-            body = emptySession
-                ? <String, dynamic>{'user': testUser()}
-                : testSession(expired: expired);
+            result = {
+              'expires_at': DateTime.now()
+                  .add(Duration(seconds: expired ? -60 : 600))
+                  .toUtc()
+                  .toIso8601String(),
+              if (!incomplete) 'proof': 'fixture-opaque-proof'
+            };
           }
-        } else if (path.endsWith('/user') && request.method == 'PUT') {
-          if (rejectPassword) {
-            body = {'code': 'weak_password', 'msg': 'Weak password'};
+        case 'complete':
+          if (pending != null) await pending!.future;
+          if (transportFailure) {
+            throw http.ClientException('fixture transport interruption');
+          }
+          if (uncertain) {
+            status = 409;
+            result = {'code': 'recovery_uncertain'};
+          } else if (rejectPassword) {
             status = 422;
+            result = {'code': 'weak_password'};
           } else {
-            body = testUser();
+            result = {'password_changed': true, 'audit_pending': auditPending};
           }
-        } else if (!path.endsWith('/recover') && !path.endsWith('/logout')) {
-          throw StateError('Unexpected Auth request: $path');
-        }
-        return http.Response(jsonEncode(body), status, headers: {
-          'content-type': 'application/json',
-          'x-supabase-api-version': '2024-01-01',
-        });
-      }),
-    );
+        case 'status':
+          result = {'password_changed': !uncertain, 'pending': uncertain};
+        case 'cancel':
+          result = {'cancelled': true};
+        default:
+          throw StateError('Unexpected protocol action');
+      }
+      return http.Response(jsonEncode(result), status,
+          headers: {'content-type': 'application/json'});
+    }));
     service = PasswordRecoveryService(client: client);
   });
   tearDown(() => service.dispose());
+  Future<void> verified() async {
+    await service.sendCode('diver@example.invalid');
+    await service.verifyCode('diver@example.invalid', '123 456');
+  }
 
-  test('request uses recovery endpoint, trims email, and never signs up',
+  test('request trims email and never signs in, signs up or trusts a device',
       () async {
     await service.sendCode(' diver@example.invalid ');
-    expect(requests.single.url.path, '/auth/v1/recover');
-    expect(jsonDecode(requests.single.body)['email'], 'diver@example.invalid');
+    expect(
+        calls.single, {'action': 'request', 'email': 'diver@example.invalid'});
     expect(service.canResetPassword, isFalse);
     expect(client.auth.currentSession, isNull);
   });
-  test('unknown email has the same send-code result', () async {
-    unknown = true;
+  test('unknown email has the same request result and no session', () async {
     await service.sendCode('unknown@example.invalid');
+    expect(calls.single['action'], 'request');
     expect(service.canResetPassword, isFalse);
-    expect(requests.where((r) => r.url.path.endsWith('/signup')), isEmpty);
+    expect(client.auth.currentSession, isNull);
   });
-  test('cannot change a password without verified recovery proof', () async {
+  test('cannot change password without verified proof', () async {
     await expectLater(
         service.setNewPassword('LongFixturePassword!'), throwsStateError);
-    expect(requests, isEmpty);
+    expect(calls, isEmpty);
+  });
+  test('verification requires a receipt for the same email', () async {
+    await expectLater(service.verifyCode('diver@example.invalid', '123456'),
+        throwsStateError);
+    await service.sendCode('diver@example.invalid');
+    await expectLater(service.verifyCode('different@example.invalid', '123456'),
+        throwsStateError);
+    expect(calls, hasLength(1));
   });
   test(
-      'code verification uses recovery, updates only password, and clears session',
+      'verification normalizes code and completion sends only proof and password',
       () async {
     final other = SupabaseClient('https://other.example.invalid', 'fixture',
         authOptions: const AuthClientOptions(autoRefreshToken: false));
     addTearDown(other.dispose);
-    await service.verifyCode('diver@example.invalid', '123 456');
-    final verify = jsonDecode(requests.single.body);
-    expect(verify['type'], 'recovery');
-    expect(verify['token'], '123456');
+    await verified();
+    expect(calls.last, {
+      'action': 'verify',
+      'receipt': receipt,
+      'email': 'diver@example.invalid',
+      'code': '123456'
+    });
     expect(service.canResetPassword, isTrue);
-    expect(other.auth.currentSession, isNull);
+    expect(client.auth.currentSession, isNull);
     await service.setNewPassword('LongFixturePassword!');
-    final update = requests.singleWhere((r) => r.method == 'PUT');
-    expect(jsonDecode(update.body), {'password': 'LongFixturePassword!'});
-    expect(requests.where((r) => r.url.path.contains('/rpc/')), isEmpty);
+    expect(calls.last, {
+      'action': 'complete',
+      'proof': 'fixture-opaque-proof',
+      'password': 'LongFixturePassword!'
+    });
     expect(service.canResetPassword, isFalse);
     expect(client.auth.currentSession, isNull);
     expect(other.auth.currentSession, isNull);
+    final count = calls.length;
+    await expectLater(
+        service.setNewPassword('LongFixturePassword!'), throwsStateError);
+    expect(calls, hasLength(count));
   });
   test('incorrect code cannot unlock password changes', () async {
+    await service.sendCode('diver@example.invalid');
     badCode = true;
     await expectLater(service.verifyCode('diver@example.invalid', '123456'),
         throwsA(isA<AuthException>()));
     await expectLater(
         service.setNewPassword('LongFixturePassword!'), throwsStateError);
-    expect(requests.where((r) => r.method == 'PUT'), isEmpty);
+    expect(calls.where((c) => c['action'] == 'complete'), isEmpty);
   });
-  test('expired or incomplete sessions cannot unlock password changes',
-      () async {
+  test('expired or incomplete proofs cannot unlock changes', () async {
+    await service.sendCode('diver@example.invalid');
     expired = true;
-    await service.verifyCode('diver@example.invalid', '123456');
-    expect(service.canResetPassword, isFalse);
-    await expectLater(
-        service.setNewPassword('LongFixturePassword!'), throwsStateError);
-    expired = false;
-    emptySession = true;
     await expectLater(service.verifyCode('diver@example.invalid', '123456'),
         throwsStateError);
-    expect(requests.where((r) => r.method == 'PUT'), isEmpty);
-  });
-  test('resending or changing email invalidates previous proof', () async {
-    await service.verifyCode('diver@example.invalid', '123456');
-    await service.sendCode('different@example.invalid');
-    await expectLater(
-        service.setNewPassword('LongFixturePassword!'), throwsStateError);
-  });
-  test('response for another account is rejected', () async {
-    await expectLater(service.verifyCode('different@example.invalid', '123456'),
+    expired = false;
+    incomplete = true;
+    await expectLater(service.verifyCode('diver@example.invalid', '123456'),
         throwsStateError);
     expect(service.canResetPassword, isFalse);
   });
-  test('weak password errors remain retryable without reporting success',
+  test('resending or changing email invalidates and cancels previous proof',
       () async {
-    await service.verifyCode('diver@example.invalid', '123456');
+    await verified();
+    await service.sendCode('different@example.invalid');
+    expect(calls[calls.length - 2]['action'], 'cancel');
+    await expectLater(
+        service.setNewPassword('LongFixturePassword!'), throwsStateError);
+  });
+  test('definitive weak password errors remain retryable', () async {
+    await verified();
     await expectLater(service.setNewPassword('short'), throwsStateError);
+    expect(calls.where((c) => c['action'] == 'complete'), isEmpty);
     rejectPassword = true;
     await expectLater(service.setNewPassword('LongFixturePassword!'),
         throwsA(isA<AuthException>()));
@@ -177,13 +178,64 @@ void main() {
     await service.setNewPassword('LongFixturePassword!');
     expect(service.canResetPassword, isFalse);
   });
-  test('cancellation closes the temporary session and rejects reuse', () async {
-    await service.verifyCode('diver@example.invalid', '123456');
+  test('confirmed password change succeeds even when audit delivery is pending',
+      () async {
+    await verified();
+    auditPending = true;
+    await service.setNewPassword('LongFixturePassword!');
+    expect(service.canResetPassword, isFalse);
+  });
+  test('uncertain results permit status checks without resubmitting password',
+      () async {
+    await verified();
+    uncertain = true;
+    await expectLater(
+        service.setNewPassword('LongFixturePassword!'), throwsStateError);
+    await expectLater(
+        service.setNewPassword('LongFixturePassword!'), throwsStateError);
+    expect(calls.last, {'action': 'status', 'proof': 'fixture-opaque-proof'});
+    expect(calls.where((c) => c['action'] == 'complete'), hasLength(1));
+    uncertain = false;
+    await service.setNewPassword('LongFixturePassword!');
+    expect(calls.last['action'], 'status');
+    expect(service.canResetPassword, isFalse);
+  });
+  test('transport errors do not permit a blind password retry', () async {
+    await verified();
+    transportFailure = true;
+    await expectLater(
+        service.setNewPassword('LongFixturePassword!'), throwsStateError);
+    transportFailure = false;
+    await service.setNewPassword('LongFixturePassword!');
+    expect(calls.last['action'], 'status');
+    expect(calls.where((c) => c['action'] == 'complete'), hasLength(1));
+  });
+  test('simultaneous submissions are rejected and issue only one update',
+      () async {
+    await verified();
+    pending = Completer<void>();
+    final first = service.setNewPassword('LongFixturePassword!');
+    await Future<void>.delayed(Duration.zero);
+    await expectLater(
+        service.setNewPassword('LongFixturePassword!'), throwsStateError);
+    pending!.complete();
+    await first;
+    expect(calls.where((c) => c['action'] == 'complete'), hasLength(1));
+  });
+  test('cancellation closes isolated recovery and rejects reuse', () async {
+    await verified();
     await service.dispose();
+    expect(calls.last['action'], 'cancel');
     expect(client.auth.currentSession, isNull);
     await expectLater(
         service.sendCode('diver@example.invalid'), throwsStateError);
     await expectLater(
         service.setNewPassword('LongFixturePassword!'), throwsStateError);
+  });
+  test('malformed issuance response is rejected', () async {
+    malformedRequest = true;
+    await expectLater(
+        service.sendCode('diver@example.invalid'), throwsStateError);
+    expect(service.canResetPassword, isFalse);
   });
 }

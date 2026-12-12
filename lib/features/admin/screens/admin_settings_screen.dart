@@ -331,8 +331,8 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
       _snack('Enter your current password.');
       return;
     }
-    if (next.length < 8) {
-      _snack('Use at least 8 characters for the new password.');
+    if (next.length < 12) {
+      _snack('Use at least 12 characters for the new password.');
       return;
     }
     if (next != _confirmPasswordCtrl.text) {

@@ -233,7 +233,7 @@ class _UserProfileModalBody extends StatelessWidget {
                         color:
                             AdminColors.headerTitle.withValues(alpha: 0.88))),
                 const SizedBox(height: 10),
-                _smallLabel('Last login'),
+                _smallLabel('Last sign-in'),
                 Text(data.lastLogin,
                     style: TextStyle(
                         fontSize: 13,
@@ -539,34 +539,17 @@ class _UserProfileModalBody extends StatelessWidget {
               badge(data.emailVerified ? 'Verified' : 'Not verified',
                   data.emailVerified)),
           line(
-              'Two-factor authentication',
-              badge(data.twoFactorEnabled ? 'Enabled' : 'Disabled',
+              'New-device verification',
+              badge(
+                  data.twoFactorEnabled
+                      ? 'Email code required'
+                      : 'Not required',
                   data.twoFactorEnabled)),
           line(
-              'Last login',
+              'Last sign-in',
               Text(data.lastLogin,
                   style: const TextStyle(
                       fontWeight: FontWeight.w700, fontSize: 13))),
-          line(
-              'Login access',
-              Text(data.loginAccess,
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w700, fontSize: 13))),
-          line(
-            'Login IP address',
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                Icon(Icons.public_rounded,
-                    size: 18,
-                    color: AdminColors.statBlue.withValues(alpha: 0.85)),
-                const SizedBox(width: 6),
-                Text(data.loginIp,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w600, fontSize: 13)),
-              ],
-            ),
-          ),
         ],
       ),
     );

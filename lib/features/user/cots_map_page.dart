@@ -163,7 +163,8 @@ class _CotsMapPageState extends State<CotsMapPage> {
 
   Map<String, SiteLevel> _levels = const {};
 
-  /// The month shown (null = "Latest": each site's latest month with records).
+  /// The record month shown (null = all months). Site colours still use each
+  /// site's latest monthly level when no specific month is selected.
   DateTime? _month;
   Future<List<SiteLevel>> Function(DateTime? month)? _levelsSource;
   Set<String> _mySites = const {};
@@ -240,8 +241,7 @@ class _CotsMapPageState extends State<CotsMapPage> {
     }
   }
 
-  /// The records drawn as dots and in the heatmap: those of the month shown
-  /// (for "Latest", each site's latest month).
+  /// Draw all available record dates, or only the selected Philippine month.
   List<ScanRecordModel> get _visibleRecords {
     final all =
         widget.records != null ? mappableRecords(widget.records!) : _records;
@@ -252,14 +252,9 @@ class _CotsMapPageState extends State<CotsMapPage> {
   }
 
   bool _recordInView(ScanRecordModel r) {
+    if (_month == null) return true;
     final when = r.dateTaken ?? r.submittedAt;
-    if (when == null) return _month == null;
-    final month = MonthlySiteLevel.monthOf(when);
-    if (_month != null) return month == _month;
-    final site = DavaoGulfGeography.partAt(r.latitude!, r.longitude!)?.areaCode;
-    final shown = site == null ? null : _levels[site]?.month;
-    // Without a level yet (loading, or the Firebase rollback) show every dot.
-    return shown == null || shown == month;
+    return when != null && MonthlySiteLevel.monthOf(when) == _month;
   }
 
   void _setMonth(DateTime? month) {
@@ -271,7 +266,7 @@ class _CotsMapPageState extends State<CotsMapPage> {
   }
 
   String get _monthPillLabel => _month == null
-      ? 'Month: Latest'
+      ? 'Month: All months'
       : 'Month: ${MonthlySiteLevel.monthLabel(_month!)}';
 
   void _openMonthPicker() {
@@ -295,8 +290,9 @@ class _CotsMapPageState extends State<CotsMapPage> {
               RadioListTile<DateTime?>(
                 value: null,
                 groupValue: _month,
-                title: const Text('Latest'),
-                subtitle: const Text("Each site's latest month with records"),
+                title: const Text('All months'),
+                subtitle: const Text(
+                    'All record dates; site colours use latest monthly levels'),
                 onChanged: (_) {
                   Navigator.pop(ctx);
                   _setMonth(null);
@@ -345,7 +341,7 @@ class _CotsMapPageState extends State<CotsMapPage> {
             '(0–15 Low, 16–100 Moderate, over 100 High). '
             'Dots are records: red = confirmed COTS, orange = waiting.';
       case MapViewMode.heatmap:
-        return 'Heatmap of the records: brighter where more COTS were recorded.';
+        return 'Heatmap colours follow monthly site levels; intensity shows confirmed COTS locations.';
       case MapViewMode.density:
         return "Each site's level: confirmed COTS recorded there in the month shown.";
     }
@@ -365,18 +361,17 @@ class _CotsMapPageState extends State<CotsMapPage> {
         for (final zone in DavaoGulfGeography.municipalities) ...zone.areas,
       ];
 
-  /// Heatmap from real records: soft circles, stronger with more COTS.
+  /// The selected month's site level sets the colour; confirmed records alone
+  /// set the local intensity. Waiting detections do not increase the heat.
   List<CircleMarker> _buildHeatmapCircles() {
     final out = <CircleMarker>[];
     for (final r in _visibleRecords) {
-      final count = r.cotsTally.confirmed + r.cotsTally.waiting;
+      final count = r.cotsTally.confirmed;
       if (count <= 0) continue;
       final strength = (count / 10).clamp(0.15, 1.0);
-      final color = count >= 10
-          ? kHigh
-          : count >= 4
-              ? kModerate
-              : kLow;
+      final site =
+          DavaoGulfGeography.partAt(r.latitude!, r.longitude!)?.areaCode;
+      final color = levelColor(site == null ? null : _levels[site]?.level);
       for (final (radius, alpha) in const [
         (260.0, 0.12),
         (140.0, 0.22),

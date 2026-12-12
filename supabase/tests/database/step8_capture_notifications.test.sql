@@ -26,6 +26,13 @@ select set_config('request.jwt.claim.sub',pg_temp.uid(2)::text,true);
 select public.verify_personnel(pg_temp.uid(4),true,true);
 select set_config('request.jwt.claim.sub',pg_temp.uid(1)::text,true);
 reset role;
+-- Since 20261126000300 verification also sends each Diver an account notice.
+-- This test counts capture notices only, so set those setup notices aside.
+select is((select count(*)::integer from public.notifications n
+  join public.workflow_events e on e.id = n.event_id
+  where e.action = 'personnel_verified'), 2, 'Setup verifications notified both Divers');
+delete from public.notifications n using public.workflow_events e
+  where e.id = n.event_id and e.action = 'personnel_verified';
 
 insert into public.monitoring_areas(id,code,name,geography_version)
 values(pg_temp.uid(10),'NOTICE-TEST','Test Reef','test-only');

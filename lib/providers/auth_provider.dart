@@ -8,6 +8,7 @@ import '../core/device_identity.dart';
 import '../core/firebase_bootstrap.dart';
 import '../core/supabase_auth_callback.dart';
 import '../core/supabase_config.dart';
+import '../models/account_status.dart';
 import '../models/pending_email_verification.dart';
 import '../models/user_model.dart';
 import '../services/auth_service.dart';
@@ -71,6 +72,15 @@ class AuthProvider extends ChangeNotifier {
   SupabaseAuthService? _supabaseAuth;
   supabase.Session? _supabaseSession;
   int _supabaseProfileGeneration = 0;
+  int _passwordOperationGeneration = 0;
+  bool _forcedPasswordOperation = false;
+  bool _disposed = false;
+  String? _completionOnlyIssuance;
+  bool get passwordCompletionOnly =>
+      _requiredPasswordChange?.canComplete == true ||
+      (_completionOnlyIssuance != null &&
+          (_requiredPasswordChange?.issuanceId == _completionOnlyIssuance ||
+              _requiredPasswordChange?.available == false));
 
   User? _firebaseUser;
   UserModel? _userModel;
@@ -90,6 +100,12 @@ class AuthProvider extends ChangeNotifier {
   User? get firebaseUser => _firebaseUser;
   UserModel? get userModel => _userModel;
   bool get usesSupabase => _useSupabaseOverride ?? SupabaseConfig.isConfigured;
+
+  AccountStatus? _requiredPasswordChange;
+
+  /// Set while an Administrator-created account still has to replace its
+  /// emailed temporary password; the app shows only the password screen.
+  AccountStatus? get requiredPasswordChange => _requiredPasswordChange;
 
   bool get effectiveIsAdmin {
     final m = userModel;
@@ -135,7 +151,22 @@ class AuthProvider extends ChangeNotifier {
     });
     _supabaseSession = _supabaseAuthService.currentSession;
     _supabaseSub = _supabaseAuthService.authStateChanges().listen((state) {
-      if (_supabaseFlowActive) return;
+      if (state.event == supabase.AuthChangeEvent.signedOut) {
+        ++_passwordOperationGeneration;
+        _completionOnlyIssuance = null;
+        if (_forcedPasswordOperation) _busy = false;
+        _forcedPasswordOperation = false;
+      } else if (_forcedPasswordOperation &&
+          state.session?.user.id == _supabaseSession?.user.id) {
+        return;
+      } else if (_supabaseFlowActive) {
+        return;
+      } else if (state.session?.user.id != _supabaseSession?.user.id) {
+        ++_passwordOperationGeneration;
+        _completionOnlyIssuance = null;
+        if (_forcedPasswordOperation) _busy = false;
+        _forcedPasswordOperation = false;
+      }
       if (_pendingEmailVerification != null && state.session != null) return;
       final session = state.event == supabase.AuthChangeEvent.signedOut
           ? null
@@ -184,6 +215,7 @@ class AuthProvider extends ChangeNotifier {
       await _clearOfflineProfile();
       if (generation != _supabaseProfileGeneration) return;
       _userModel = null;
+      _requiredPasswordChange = null;
       _loadingProfile = false;
       notifyListeners();
       return;
@@ -191,8 +223,12 @@ class AuthProvider extends ChangeNotifier {
 
     _loadingProfile = true;
     _lastError = null;
+    _userModel = null;
+    _requiredPasswordChange = AccountStatus.unavailable;
     notifyListeners();
     try {
+      await _supabaseAuthService.restrictSessionPersistence();
+      if (generation != _supabaseProfileGeneration) return;
       if (!deviceAlreadyTrusted) {
         // A restored or refreshed session must still come from a trusted
         // device. The server refuses data otherwise, so sign out cleanly and
@@ -235,6 +271,17 @@ class AuthProvider extends ChangeNotifier {
           );
         }
       }
+      final status = await _accountStatusFailClosed();
+      if (generation != _supabaseProfileGeneration) return;
+      if (!status.completed) {
+        // Administrator-created account: nothing loads until the temporary
+        // password is replaced (the server enforces the same lock).
+        await _clearOfflineProfile();
+        _userModel = null;
+        _requiredPasswordChange = status;
+        return;
+      }
+      _requiredPasswordChange = null;
       final profile = await _supabaseAuthService.loadProfile(session.user);
       if (generation != _supabaseProfileGeneration) return;
       if (!profile.isActive) {
@@ -244,6 +291,8 @@ class AuthProvider extends ChangeNotifier {
             'This account has been disabled. Contact the Administrator.';
       } else {
         _userModel = profile;
+        await _supabaseAuthService.authorizeSessionPersistence(session);
+        if (generation != _supabaseProfileGeneration) return;
         try {
           await _offlineProfiles.save(
               profile, await _deviceSecrets.readOrCreate());
@@ -253,9 +302,18 @@ class AuthProvider extends ChangeNotifier {
       }
     } catch (error) {
       if (generation != _supabaseProfileGeneration) return;
+      if (error.toString().contains('password_change_required')) {
+        await _clearOfflineProfile();
+        _userModel = null;
+        _requiredPasswordChange ??= AccountStatus.changeRequired;
+        return;
+      }
       final connectionFailure = OfflineProfileStore.isConnectionFailure(error);
       UserModel? cached;
-      if (allowOffline && connectionFailure && !completeConfirmedSignup) {
+      if (allowOffline &&
+          connectionFailure &&
+          !completeConfirmedSignup &&
+          _requiredPasswordChange == null) {
         try {
           cached = await _offlineProfiles.restore(
               session.user.id, await _deviceSecrets.readOrCreate());
@@ -276,6 +334,139 @@ class AuthProvider extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  /// A status lookup is authorization, not an optional profile enhancement.
+  Future<AccountStatus> _accountStatusFailClosed() async {
+    try {
+      return await _supabaseAuthService.accountStatus();
+    } catch (_) {
+      return AccountStatus.unavailable;
+    }
+  }
+
+  Future<void> replaceTemporaryPassword({
+    required String temporaryPassword,
+    required String newPassword,
+  }) =>
+      _finishTemporaryPasswordChange(
+          temporaryPassword: temporaryPassword, newPassword: newPassword);
+
+  /// Completion/reconciliation never needs either password. The current
+  /// issuance and durable native witness are reloaded after every interruption.
+  Future<void> retryTemporaryPasswordCompletion() =>
+      _finishTemporaryPasswordChange();
+
+  Future<void> _finishTemporaryPasswordChange({
+    String? temporaryPassword,
+    String? newPassword,
+  }) async {
+    if (_busy || _forcedPasswordOperation) {
+      throw StateError('Operation in progress');
+    }
+    final userId = _supabaseSession?.user.id;
+    if (userId == null) throw StateError('Sign in again to continue');
+    final operation = ++_passwordOperationGeneration;
+    ++_supabaseProfileGeneration;
+    _loadingProfile = false;
+    _userModel = null;
+    bool current() =>
+        !_disposed &&
+        operation == _passwordOperationGeneration &&
+        _supabaseSession?.user.id == userId &&
+        _supabaseAuthService.currentSession?.user.id == userId;
+    _forcedPasswordOperation = true;
+    _setBusy(true);
+    _lastError = null;
+    try {
+      await _supabaseAuthService.restrictSessionPersistence();
+      final status = await _accountStatusFailClosed();
+      if (!current()) return;
+      _requiredPasswordChange = status.completed ? null : status;
+      if (!status.available) {
+        throw StateError('Account status unavailable. Reconnect and retry.');
+      }
+      if (!status.completed && !status.canComplete) {
+        if (temporaryPassword == null ||
+            newPassword == null ||
+            passwordCompletionOnly) {
+          throw StateError(
+              'Password replacement is not confirmed. Retry status or sign in again with your current password.');
+        }
+        if (!status.canReplace) {
+          throw StateError(status.temporaryPasswordExpired
+              ? 'temporary_password_expired'
+              : 'Account setup is unavailable. Contact the Administrator.');
+        }
+        try {
+          await _supabaseAuthService.changePassword(
+              currentPassword: temporaryPassword, newPassword: newPassword);
+        } catch (error) {
+          // Only a definitive native validation error permits password entry
+          // again. A timeout may follow a committed password replacement.
+          if (current() &&
+              (error is! supabase.AuthException ||
+                  !const {
+                    'invalid_credentials',
+                    'weak_password',
+                    'same_password',
+                    'insufficient_aal',
+                    'reauthentication_needed',
+                    'reauthentication_not_valid'
+                  }.contains(error.code))) {
+            _completionOnlyIssuance = status.issuanceId;
+          }
+          rethrow;
+        }
+        if (!current()) return;
+        _completionOnlyIssuance = status.issuanceId;
+      }
+      if (!current()) return;
+      if (!status.completed) {
+        await _supabaseAuthService
+            .completeTemporaryPasswordChange(status.issuanceId!);
+        if (!current()) return;
+      }
+      _completionOnlyIssuance = null;
+      _requiredPasswordChange = null;
+      // Account completion is already confirmed. A failed profile load now
+      // routes to Profile unavailable; Retry never replaces the password.
+      await _applySupabaseSession(_supabaseAuthService.currentSession,
+          deviceAlreadyTrusted: true);
+    } catch (error) {
+      if (!current()) return;
+      _lastError = temporaryPasswordErrorMessage(error);
+      notifyListeners();
+      rethrow;
+    } finally {
+      if (!_disposed && operation == _passwordOperationGeneration) {
+        _forcedPasswordOperation = false;
+        _setBusy(false);
+      }
+    }
+  }
+
+  /// Friendly text for failures while replacing a temporary password.
+  static String temporaryPasswordErrorMessage(Object error) {
+    final text = error.toString();
+    if (text.contains('temporary_password_expired')) {
+      return 'Your temporary password has expired. Ask the Administrator to '
+          'send new credentials.';
+    }
+    if (text.contains('password_not_changed') ||
+        text.contains('same_password') ||
+        text.contains('should be different')) {
+      return 'Choose a password different from the temporary one.';
+    }
+    if (text.contains('invalid_credentials') ||
+        text.contains('Invalid login credentials') ||
+        text.contains('current password')) {
+      return 'The temporary password is incorrect. Copy it from your email.';
+    }
+    if (text.contains('weak_password')) {
+      return 'That password is too weak. Try a longer one.';
+    }
+    return AuthService.messageFor(error);
   }
 
   Future<void> _clearOfflineProfile() async {
@@ -458,6 +649,8 @@ class AuthProvider extends ChangeNotifier {
           currentPassword: currentPassword,
           newPassword: newPassword,
         );
+        unawaited(_supabaseAuthService
+            .logActivity(SupabaseAuthService.activityPasswordChanged));
         return;
       }
       if (deferFirebaseUntilFirstUse) {
@@ -618,10 +811,16 @@ class AuthProvider extends ChangeNotifier {
     _lastError = null;
 
     if (usesSupabase) {
+      ++_passwordOperationGeneration;
+      ++_supabaseProfileGeneration;
+      _forcedPasswordOperation = false;
+      _completionOnlyIssuance = null;
+      _userModel = null;
       _supabaseFlowActive = true;
       _pendingEmailVerification = null;
       _pendingFirstLoginPassword = null;
       try {
+        await _supabaseAuthService.restrictSessionPersistence();
         final response = await _passwordSignInOrFirstLogin(email, password);
         if (response == null) return; // First sign-in: code screen is shown.
         final session = response.session;
@@ -641,9 +840,11 @@ class AuthProvider extends ChangeNotifier {
           return;
         }
         await _applySupabaseSession(session, deviceAlreadyTrusted: true);
-        if (_userModel == null) {
+        if (_userModel == null && _requiredPasswordChange == null) {
           throw StateError(_lastError ?? 'Profile unavailable.');
         }
+        unawaited(_supabaseAuthService
+            .logActivity(SupabaseAuthService.activityLogin));
       } catch (error) {
         _lastError ??= AuthService.messageFor(error);
         rethrow;
@@ -821,6 +1022,10 @@ class AuthProvider extends ChangeNotifier {
         _supabaseAuthService.currentSession,
         deviceAlreadyTrusted: true,
       );
+      if (_userModel != null || _requiredPasswordChange != null) {
+        unawaited(_supabaseAuthService
+            .logActivity(SupabaseAuthService.activityLogin));
+      }
     } catch (error) {
       _lastError = error is StateError
           ? error.message.toString()
@@ -923,17 +1128,32 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    ++_passwordOperationGeneration;
+    ++_supabaseProfileGeneration;
+    _forcedPasswordOperation = false;
+    _completionOnlyIssuance = null;
+    _requiredPasswordChange = null;
     _pendingEmailVerification = null;
     _pendingFirstLoginPassword = null;
     if (!isAuthenticated) return;
     _setBusy(true);
     try {
       if (usesSupabase) {
-        await _clearOfflineProfile();
-        await _supabaseAuthService.signOut();
+        _supabaseFlowActive = true;
         _supabaseSession = null;
         _userModel = null;
+        _loadingProfile = false;
         notifyListeners();
+        try {
+          // Invalidation is synchronous; late queued refresh writes are denied.
+          await _supabaseAuthService.restrictSessionPersistence();
+          await _supabaseAuthService
+              .logActivity(SupabaseAuthService.activityLogout);
+          await _clearOfflineProfile();
+          await _supabaseAuthService.signOut();
+        } finally {
+          _supabaseFlowActive = false;
+        }
         return;
       }
       if (deferFirebaseUntilFirstUse) {
@@ -993,6 +1213,9 @@ class AuthProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    ++_passwordOperationGeneration;
+    ++_supabaseProfileGeneration;
     _authSub?.cancel();
     _supabaseSub?.cancel();
     _confirmationSub?.cancel();
