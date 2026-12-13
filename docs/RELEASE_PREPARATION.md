@@ -7,7 +7,13 @@ remain paused. No new application feature or testing infrastructure is required.
 
 ## Current release metadata and accepted evidence
 
-Source/About version remains **1.0.5+6**. Approved team:
+Source/About version is **1.0.5+2005**; Android version name remains **1.0.5**.
+The authorized 2026-12-13 correction raises only the build code above the published
+APK code 2004. The earlier 1.0.5+6 build and historical validation records remain
+preserved; this correction does not certify manual device acceptance. Application
+ID, signing configuration and backend functionality are unchanged.
+
+Approved team:
 
 | Member | Role |
 | --- | --- |
@@ -258,10 +264,11 @@ validation runner/adapter is deferred, not a required new capstone deliverable.
    and version with the installed build. A different signer needs a separately
    approved fresh install; protect unsynchronised submissions before uninstalling
    or clearing data. Dedicated production signing is not automatically required
-   by this capstone scope. No signing key or version increment is authorized here.
+   by this capstone scope. Preserve the existing signing key and application ID.
 7. **Build the final APK from the frozen approved revision.** Supply public client
    configuration for the intended compatible backend only; keep server secrets
-   out of Dart defines. Source remains 1.0.5+6 until a separate version decision.
+   out of Dart defines. Source is 1.0.5+2005 after the approved build-code correction;
+   visible Android version name remains 1.0.5.
    Record actual version, build mode, supported devices/ABIs, signing fingerprint,
    file size and SHA-256 checksum after the approved build. Publish the APK as a
    release asset, never as a Git-tracked build output.
@@ -314,7 +321,7 @@ configuration or published evidence.
 These boxes are intentionally unchecked. Record device/build, role, observed
 outcome and real evidence only when each authorized check is executed.
 
-- [ ] Verify APK version 1.0.5+6 (or separately approved version), certificate,
+- [ ] Verify APK version 1.0.5+2005, certificate,
       checksum, installation/update behavior and preservation of offline data.
 - [ ] Diver, Expert and Administrator can sign in through their appropriate routes;
       unauthorized roles cannot open protected functionality or Administrator logs.

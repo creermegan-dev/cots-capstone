@@ -8,8 +8,10 @@ user accounts, and the audit trail.
 
 ## Release and submission status
 
-Current source and About version: **1.0.5+6**. This update does not increment the
-version or assert that an APK has been rebuilt, published or deployed.
+Current source and About version: **1.0.5+2005** (Android version name **1.0.5**).
+The build code was raised from 6 to 2005 to support updates over the published
+code-2004 APK while preserving the application ID and signing configuration.
+Final device acceptance and APK publication remain separate release steps.
 
 Submission preparation, 2026-12-12: the accepted local baseline is **49 migrations,
 1,161 pgTAP assertions across 43 files, 580 Flutter tests and 36 Edge unit tests**,

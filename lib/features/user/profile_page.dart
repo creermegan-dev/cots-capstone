@@ -18,7 +18,7 @@ import '../../services/profile_photo_service.dart';
 import '../../widgets/profile_avatar.dart';
 import '../../widgets/cots_logo.dart';
 
-const String _appVersion = '1.0.5+6';
+const String _appVersion = '1.0.5+2005';
 
 const List<String> _kRoleOptions = UserModel.positionOptions;
 
